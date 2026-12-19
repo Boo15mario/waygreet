@@ -7,7 +7,12 @@ use gtk4::gdk;
 use relm4::prelude::*;
 
 /// Login form input messages
-#[derive(Debug)]
+///
+/// `Debug` is implemented manually: `PasswordKeyPress` carries one
+/// character of the user's password, and Relm4 logs messages with
+/// `input=?message` in its update spans. Deriving `Debug` would write
+/// password characters into the greeter log whenever debug logging is
+/// enabled, so the character is never formatted.
 pub enum LoginFormInput {
     /// Set the username
     SetUsername(String),
@@ -39,11 +44,57 @@ pub enum LoginFormInput {
     SetEnabled(bool),
 }
 
+impl std::fmt::Debug for LoginFormInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetUsername(username) => {
+                f.debug_tuple("SetUsername").field(username).finish()
+            }
+            // Never format the character: it is part of the password.
+            Self::PasswordKeyPress(_) => {
+                f.debug_tuple("PasswordKeyPress").field(&"[REDACTED]").finish()
+            }
+            Self::PasswordBackspace => write!(f, "PasswordBackspace"),
+            Self::PasswordClear => write!(f, "PasswordClear"),
+            Self::Submit => write!(f, "Submit"),
+            Self::Clear => write!(f, "Clear"),
+            Self::TogglePasswordVisibility => write!(f, "TogglePasswordVisibility"),
+            Self::FocusUsername => write!(f, "FocusUsername"),
+            Self::FocusPassword => write!(f, "FocusPassword"),
+            Self::SetPrompt(prompt) => {
+                f.debug_tuple("SetPrompt").field(prompt).finish()
+            }
+            Self::ShowError(error) => {
+                f.debug_tuple("ShowError").field(error).finish()
+            }
+            Self::ClearError => write!(f, "ClearError"),
+            Self::SetEnabled(enabled) => {
+                f.debug_tuple("SetEnabled").field(enabled).finish()
+            }
+        }
+    }
+}
+
 /// Login form output messages
-#[derive(Debug)]
+///
+/// `Debug` is implemented manually for the same reason as
+/// `LoginFormInput`: `Submit` carries the complete password, which must
+/// never appear in logs.
 pub enum LoginFormOutput {
     /// User submitted credentials
     Submit { username: String, password: String },
+}
+
+impl std::fmt::Debug for LoginFormOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Submit { username, .. } => f
+                .debug_struct("Submit")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Login form state
@@ -239,6 +290,12 @@ impl SimpleComponent for LoginForm {
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
             LoginFormInput::SetUsername(username) => {
+                // A changed username means a new login attempt: drop any
+                // password typed for the previous one so a later submission
+                // cannot silently append to (or reuse) it.
+                if username != self.username {
+                    self.password.clear();
+                }
                 self.username = username;
             }
             LoginFormInput::PasswordKeyPress(ch) => {
@@ -255,9 +312,16 @@ impl SimpleComponent for LoginForm {
             }
             LoginFormInput::Submit => {
                 if !self.username.is_empty() {
+                    // Move the password out of the model so no copy of it
+                    // remains in the form's persistent state after submit.
+                    // Previously the original was kept, so after a failed
+                    // attempt newly typed characters appended to the old
+                    // password, and a valid password stayed in memory for
+                    // accidental resubmission.
+                    let password = std::mem::take(&mut self.password);
                     let _ = sender.output(LoginFormOutput::Submit {
                         username: self.username.clone(),
-                        password: self.password.clone(),
+                        password,
                     });
                 }
             }
@@ -288,5 +352,39 @@ impl SimpleComponent for LoginForm {
                 self.enabled = enabled;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression test for the credential-exposure finding: the Debug
+    /// representation of every credential-bearing message must never
+    /// contain the secret, because Relm4 tracing formats messages with
+    /// `input=?message` and debug logging is a supported option.
+    #[test]
+    fn debug_output_never_contains_secrets() {
+        let secret = "s3cr3t-p4ssw0rd";
+
+        let submit = LoginFormOutput::Submit {
+            username: "alice".to_string(),
+            password: secret.to_string(),
+        };
+        let rendered = format!("{:?}", submit);
+        assert!(
+            !rendered.contains(secret),
+            "password leaked into Debug output: {}",
+            rendered
+        );
+        assert!(rendered.contains("alice"));
+
+        // A single password character must not be formatted either.
+        let keypress = format!("{:?}", LoginFormInput::PasswordKeyPress('X'));
+        assert!(
+            !keypress.contains('X'),
+            "password character leaked into Debug output: {}",
+            keypress
+        );
     }
 }

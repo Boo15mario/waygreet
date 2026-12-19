@@ -69,7 +69,6 @@ impl GreetdClient {
     }
 
     /// Cancel the current session
-    #[allow(dead_code)]
     pub async fn cancel_session(&mut self) -> Result<Response> {
         debug!("Cancelling session");
 
@@ -184,6 +183,29 @@ impl Authenticator {
         })
     }
 
+    /// Whether a greetd conversation is currently awaiting an auth response.
+    ///
+    /// While a conversation is in progress, greetd rejects a second
+    /// `CreateSession`; further user input must be delivered with
+    /// `PostAuthMessageResponse` on the existing conversation instead.
+    pub fn in_conversation(&self) -> bool {
+        matches!(self.state, AuthState::AwaitingAuth { .. })
+    }
+
+    /// Begin authentication for a user, abandoning any conversation that is
+    /// still in progress first.
+    ///
+    /// greetd keeps at most one session under configuration per connection,
+    /// so starting a new attempt without cancelling the old one fails with
+    /// "session already being configured". This is the only entry point that
+    /// sends `CreateSession`.
+    pub async fn begin(&mut self, username: &str) -> Result<AuthResult> {
+        if self.in_conversation() {
+            self.cancel().await?;
+        }
+        self.start(username).await
+    }
+
     /// Start authentication for a user
     pub async fn start(&mut self, username: &str) -> Result<AuthResult> {
         let response = self.client.create_session(username).await?;
@@ -276,8 +298,8 @@ impl Authenticator {
         }
     }
 
-    /// Cancel the current authentication
-    #[allow(dead_code)]
+    /// Cancel the current authentication, telling greetd to abandon the
+    /// in-progress conversation (if any) and returning to the idle state.
     pub async fn cancel(&mut self) -> Result<()> {
         let _ = self.client.cancel_session().await;
         self.state = AuthState::Idle;
@@ -326,6 +348,17 @@ impl DemoAuthenticator {
         }
     }
 
+    /// Whether a (mock) conversation is awaiting a response.
+    pub fn in_conversation(&self) -> bool {
+        matches!(self.state, AuthState::AwaitingAuth { .. })
+    }
+
+    /// Begin authentication; mirrors `Authenticator::begin`. The demo
+    /// backend keeps no server-side conversation, so this is just `start`.
+    pub async fn begin(&mut self, username: &str) -> Result<AuthResult> {
+        self.start(username).await
+    }
+
     pub async fn start(&mut self, username: &str) -> Result<AuthResult> {
         self.username = username.to_string();
         self.state = AuthState::AwaitingAuth {
@@ -354,7 +387,6 @@ impl DemoAuthenticator {
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub async fn cancel(&mut self) -> Result<()> {
         self.state = AuthState::Idle;
         Ok(())

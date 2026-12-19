@@ -120,16 +120,12 @@ async fn start_orca_directly(config: &AccessibilityConfig) -> Result<()> {
     }
 }
 
-/// Check if Orca is currently running
+/// Check if Orca is currently running under our own UID.
+///
+/// Scoped to the greeter's user (see `super::own_process_running`):
+/// another user's Orca must not suppress this session's screen reader.
 pub async fn is_orca_running() -> bool {
-    let output = Command::new("pgrep")
-        .args(["-x", "orca"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
-
-    output.map(|s| s.success()).unwrap_or(false)
+    super::own_process_running("orca").await
 }
 
 /// Ensure the AT-SPI D-Bus bus is available

@@ -1,6 +1,6 @@
 Name:           waygreet
 Version:        0.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Accessibility-first Wayland GTK greeter for greetd
 
 License:        MIT
@@ -80,6 +80,15 @@ install -p -m 0644 systemd/waygreet-orca.service \
 %{_userunitdir}/waygreet-orca.service
 
 %changelog
+* Fri Dec 18 2026 Alek Don Balaberda <alek@boo15mario.com> - 0.1.0-2
+- Security fixes from the Hermes review (2026-12-18): redact passwords
+  from Debug output of credential-bearing messages; proper greetd
+  conversation state machine (CreateSession once, per-type prompt
+  responses, CancelSession on abandon); clear the password from the
+  login form on submit; exit the greeter after StartSession succeeds;
+  never fall back to DemoAuthenticator when greetd is unreachable
+  (error state, login disabled, bounded reconnect retries); scope
+  accessibility process checks to the greeter's own UID.
 * Fri Dec 18 2026 Alek Don Balaberda <alek@boo15mario.com> - 0.1.0-1
 - Initial package of waygreet 0.1.0 for the Access OS COPR:
   greetd greeter binary, default stylesheets and example configs

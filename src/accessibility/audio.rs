@@ -187,31 +187,21 @@ async fn is_pipewire_running() -> bool {
     is_process_running("pipewire").await
 }
 
-/// Check if a process is already running by name
+/// Check if a process is already running by name, under our own UID.
+///
+/// Scoped to the greeter's user (see `super::own_process_running`):
+/// another user's audio processes are not usable by this session and
+/// must not be treated as "already running" for it.
 async fn is_process_running(name: &str) -> bool {
-    let output = Command::new("pgrep")
-        .args(["-x", name])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
-
-    output.map(|s| s.success()).unwrap_or(false)
+    super::own_process_running(name).await
 }
 
 /// Fallback to PulseAudio if PipeWire is not available
 async fn start_pulseaudio_fallback() -> Result<()> {
     info!("Attempting PulseAudio fallback");
 
-    // Check if PulseAudio is already running
-    let output = Command::new("pgrep")
-        .args(["-x", "pulseaudio"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await;
-
-    if output.map(|s| s.success()).unwrap_or(false) {
+    // Check if PulseAudio is already running (our own user's instance)
+    if is_process_running("pulseaudio").await {
         info!("PulseAudio is already running");
         return Ok(());
     }
