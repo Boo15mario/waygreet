@@ -22,6 +22,11 @@ static ORCA_PROCESS: Mutex<Option<Child>> = Mutex::const_new(None);
 
 /// Start Orca screen reader
 pub async fn start_orca(config: &AccessibilityConfig) -> Result<()> {
+    // Reap our previous child first if it died: a lingering zombie
+    // would make the pgrep check below (and Orca's own --replace
+    // handshake) believe an Orca is still running.
+    reap_exited_orca().await;
+
     // Check if Orca is already running
     if is_orca_running().await {
         info!("Orca is already running");
@@ -104,11 +109,37 @@ async fn start_orca_directly(config: &AccessibilityConfig) -> Result<()> {
     }
 
     // Store the process handle
+    let orca_pid = child.id().unwrap_or(0);
     let mut guard = ORCA_PROCESS.lock().await;
     *guard = Some(child);
+    drop(guard);
+
+    // Reap the child when it exits. Nothing else wait()s on it, so
+    // without this a dead Orca stays a zombie for the rest of the
+    // greeter session — and a zombie still matches the pgrep in
+    // is_orca_running() and in Orca's own --replace handshake, so
+    // every later restart would be suppressed or hang forever.
+    tokio::spawn(async move {
+        loop {
+            sleep(Duration::from_millis(500)).await;
+            if reap_exited_orca().await {
+                break; // Our child exited and was reaped
+            }
+            let guard = ORCA_PROCESS.lock().await;
+            match guard.as_ref() {
+                Some(child) if child.id() == Some(orca_pid) => {}
+                // Stopped or replaced: that path owns the handle now
+                _ => break,
+            }
+        }
+    });
 
     // Wait for Orca to initialize
     sleep(Duration::from_millis(1500)).await;
+
+    // Reap first so the check below cannot mistake a zombie for a
+    // running Orca
+    reap_exited_orca().await;
 
     // Check if it's still running
     if is_orca_running().await {
@@ -118,6 +149,31 @@ async fn start_orca_directly(config: &AccessibilityConfig) -> Result<()> {
         warn!("Orca may have exited early - check logs for stderr output");
         Ok(()) // Don't fail - it might start up slower
     }
+}
+
+/// Reap the stored Orca child if it has already exited.
+///
+/// A child that nobody wait()s on stays a zombie (`<defunct>`)
+/// until its parent exits. A zombie Orca is worse than a dead one:
+/// `pgrep -x orca` still matches it, so `is_orca_running()` reports
+/// a corpse as running, and a newly spawned `orca --replace` hangs
+/// forever in its cleanup loop trying to replace it. Returns true
+/// if a dead child was found and reaped.
+async fn reap_exited_orca() -> bool {
+    let mut guard = ORCA_PROCESS.lock().await;
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                warn!("Orca exited: {}", status);
+                *guard = None;
+                ORCA_STARTED.store(false, Ordering::SeqCst);
+                return true;
+            }
+            Ok(None) => {}
+            Err(e) => warn!("Failed to check Orca child state: {}", e),
+        }
+    }
+    false
 }
 
 /// Check if Orca is currently running under our own UID.
